@@ -40,3 +40,11 @@ build/
 
 ### 课程指导书（仅本地参考，不提交）###
 /2024级OS课程设计指导书 -学生.pdf
+
+### SQLite 本地数据库文件###
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
