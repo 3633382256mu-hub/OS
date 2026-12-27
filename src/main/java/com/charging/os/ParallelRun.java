@@ -10,9 +10,14 @@ final class ParallelRun implements AutoCloseable {
     private final List<Simulation> engines = new ArrayList<>();
     private final Phaser barrier;
     private final int width;
+    private final List<Policy> policies;
+    private final Map<Policy,String> states=new ConcurrentHashMap<>();
+
+    String activity(Policy p) { return states.getOrDefault(p,"等待启动"); }
 
     ParallelRun(Config c) {
-        width = c.policies().size();
+        policies=c.policies();
+        width = policies.size();
         barrier = new Phaser(width);
         for (Policy p : c.policies()) {
             engines.add(new Simulation(c,p));
@@ -25,13 +30,19 @@ final class ParallelRun implements AutoCloseable {
         var tasks = new CompletableFuture<?>[width];
         for (int i=0;i<width;i++) {
             int lane=i;
+            Policy policy=policies.get(lane);
+            states.put(policy,"已调度");
             tasks[i] = CompletableFuture.runAsync(() -> {
                 try {
+                    states.put(policy,"等待同步");
                     if (barrier.arriveAndAwaitAdvance()<0) throw new CancellationException();
                     for (int j=0;j<count;j++) {
+                        states.put(policy,"计算中");
                         result[j*width+lane]=engines.get(lane).advance();
+                        states.put(policy,"等待同步");
                         if (barrier.arriveAndAwaitAdvance()<0) throw new CancellationException();
                     }
+                    states.put(policy,"本轮完成");
                 } catch (Throwable e) {
                     barrier.forceTermination();
                     throw e;

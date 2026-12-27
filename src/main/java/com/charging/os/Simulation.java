@@ -32,8 +32,45 @@ final class Simulation {
         Phase(String label) { this.label = label; }
     }
 
+    // 页表与页框一一对应，TLB 有效位单独保存（包括第 63 页）。
+    record State(String frames, long cached) {
+        static State empty(int count) {
+            return new State(String.join(" ", Collections.nCopies(count,"–")),0);
+        }
+        int frame(int page) {
+            return Arrays.asList(frames.split(" ")).indexOf(Integer.toString(page));
+        }
+        int tlbFrame(int page) {
+            return (cached & (1L << page)) == 0 ? -1 : frame(page);
+        }
+    }
+
+    record Stage(Phase phase, State before, State after, long elapsed) {}
+
     record Step(Policy policy, int number, int address, int frame, boolean hit, boolean fault,
-                int victim, long elapsed, long total, String snapshot) {
+                int victim, long elapsed, long total, State before, State after) {
+        String snapshot() { return after.frames; }
+
+        // 每条路径最多写一次映射。只读阶段共享不可变快照，避免为每步复制多张 64 项表。
+        List<Stage> stages(Config c) {
+            var result = new ArrayList<Stage>();
+            State state = before;
+            long spent = 0;
+            for (Phase phase : phases(c.tlb)) {
+                spent += switch (phase) {
+                    case TLB -> c.lookup;
+                    case TABLE, ACCESS -> c.memory;
+                    case FAULT -> c.interrupt;
+                    case RETRY -> c.tlb ? c.lookup : c.memory;
+                    default -> 0;
+                };
+                State next = phase==Phase.FILL || phase==Phase.UPDATE ? after : state;
+                result.add(new Stage(phase,state,next,spent));
+                state = next;
+            }
+            return result;
+        }
+
         int page() { return address >> 10; }
         int offset() { return address & 1023; }
         int physical() { return (frame << 10) | offset(); }
@@ -83,10 +120,12 @@ final class Simulation {
     private final int[] table = new int[64], cache = new int[64], frames, priority, next;
     private int index;
     private long total;
+    private State state;
 
     Simulation(Config c, Policy policy) {
         this.c = c;
         this.policy = policy;
+        state = State.empty(c.frames);
         frames = new int[c.frames];
         priority = new int[c.frames];
         Arrays.fill(frames,-1);
@@ -114,7 +153,10 @@ final class Simulation {
         return best;
     }
 
-    void clearTlb() { Arrays.fill(cache,-1); }
+    void clearTlb() {
+        Arrays.fill(cache,-1);
+        state = new State(state.frames,0);
+    }
 
     Step advance() {
         int address = c.input.get(index), p = address>>10;
@@ -136,8 +178,19 @@ final class Simulation {
         if (fault || policy!=Policy.FIFO) priority[f] = policy==Policy.OPT ? next[index] : index;
         elapsed += c.memory;
         total += elapsed;
-        StringJoiner snapshot = new StringJoiner(" ");
-        for (int page : frames) snapshot.add(page<0 ? "–" : Integer.toString(page));
-        return new Step(policy,++index,address,f,hit,fault,victim,elapsed,total,snapshot.toString());
+        State before = state;
+        if (fault || c.tlb && !hit) {
+            long bits = before.cached;
+            if (victim>=0) bits &= ~(1L<<victim);
+            if (c.tlb) bits |= 1L<<p;
+            String snapshot = before.frames;
+            if (fault) {
+                StringJoiner pages = new StringJoiner(" ");
+                for (int page : frames) pages.add(page<0 ? "–" : Integer.toString(page));
+                snapshot = pages.toString();
+            }
+            state = new State(snapshot,bits);
+        }
+        return new Step(policy,++index,address,f,hit,fault,victim,elapsed,total,before,state);
     }
 }

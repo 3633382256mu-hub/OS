@@ -32,6 +32,9 @@ public class HelloController {
     private final Label progress=muted("就绪"), address=label("0E8AH","mono"), explain=new Label(),
             pageInfo=muted(""), count=muted("0 条");
     private final HBox lanes=row(), phases=row();
+    private final Label cacheLabel=label("TLB  —","phase"), tableLabel=label("页表  —","phase");
+    private final BatchView batch=new BatchView(this::runBatch,this::exportBatch);
+    private Inspector inspector;
     private final Map<Policy,Lane> cards=new EnumMap<>(Policy.class);
     private final TableView<Step> trace=table("点击“地址单步”查看第一次访问，或点击“开始”连续运行");
     private final TableView<History.Entry> records=table("没有符合条件的实验");
@@ -51,7 +54,7 @@ public class HelloController {
     private ParallelRun workers;
     private List<Step> playback, pending;
     private int completed, phase, page, generation, selected;
-    private boolean active, playing, waiting, boundary, busy;
+    private boolean active, playing, waiting, boundary, busy, single;
     private String status="就绪";
 
     @FXML private void initialize() {
@@ -68,12 +71,14 @@ public class HelloController {
         fast.setOnAction(e->{ if (fast.isSelected() && playing) tick(); });
         traceColumns();
         var toolbar=row(start,step,micro,stop,button("重置",this::reset),gap(),fast,speed);
-        var process=card(row(title("地址变换"),focus,address,pageInfo,gap(),button("页表与 TLB",this::inspect),progress),phases,explain);
+        focus.setOnAction(e->showFocus());
+        var process=card(row(title("地址变换"),focus,address,pageInfo,gap(),button("页表与 TLB",this::inspect),progress),
+                phases,row(cacheLabel,tableLabel,explain));
         process.setSpacing(6);
         var detail=card(row(title("访问明细"),count,gap(),prev,next,export),grow(trace));
         var main=new HBox(14,inputs.panel,grow(new VBox(11,toolbar,lanes,process,grow(detail))));
-        var names=List.of("模拟器","性能分析","Belady 实验","历史记录");
-        for (Node node:List.of(main,reports.view,reports.belady,historyPage())) {
+        var names=List.of("模拟器","性能分析","Belady 实验","历史记录","批量实验");
+        for (Node node:List.of(main,reports.view,reports.belady,historyPage(),batch.view)) {
             int index=nav.getChildren().size();
             node.getStyleClass().add("page");
             pages.getChildren().add(node);
@@ -124,35 +129,16 @@ public class HelloController {
     }
 
     private void inspect() {
-        if (playing) toggle();
-        var s=trace.getSelectionModel().getSelectedItem();
-        if (s==null) s=cards.get(focus.getValue()).previous;
-        if (s==null) { message("请先执行一次完整访问，或在明细中选择一行。"); return; }
-        String[] frames=s.snapshot().split(" ");
-        var dialog=new Dialog<Void>();
-        dialog.initOwner(nav.getScene().getWindow());
-        dialog.setTitle(s.policy()+"   第 "+s.number()+" 次访问完成后");
-        TableView<Integer> map=table("");
-        col(map,"逻辑页",110,p->"P"+p);
-        col(map,"有效位",100,p->Arrays.asList(frames).contains(""+p)?1:0);
-        col(map,"物理页框",120,p->{
-            int f=Arrays.asList(frames).indexOf(""+p);
-            return f<0?"—":"F"+f;
-        });
-        col(map,"TLB 映射",140,p->{
-            int f=Arrays.asList(frames).indexOf(""+p);
-            return !config.tlb()?"关闭":f<0?"—":"P"+p+" → F"+f;
-        });
-        map.getItems().setAll(IntStream.range(0,64).boxed().toList());
-        map.getSelectionModel().select(s.page());
-        map.scrollTo(s.page());
-        map.setPrefSize(500,360);
-        dialog.getDialogPane().setContent(new VBox(10,title(hex(s.address())+"   →   "+hex(s.physical())),map));
-        dialog.getDialogPane().getButtonTypes().add(new ButtonType("关闭",ButtonBar.ButtonData.CANCEL_CLOSE));
-        dialog.showAndWait();
+        var s=playing?null:trace.getSelectionModel().getSelectedItem();
+        var lane=cards.get(focus.getValue());
+        if (s==null && lane.shown==null) { message("请先执行一次阶段微步。"); return; }
+        if (inspector==null) inspector=new Inspector(nav.getScene().getWindow());
+        if (s!=null) inspector.show(config,s,Phase.ACCESS);
+        else inspector.show(config,lane.shown,lane.stage.phase());
     }
 
     private void reset() {
+        if (inspector!=null) inspector.close();
         if (active) finish("已停止");
         generation++;
         data.clear();
@@ -182,14 +168,19 @@ public class HelloController {
         inputs.panel.setDisable(active || busy);
         export.setDisable(data.isEmpty());
         anomaly.setDisable(active || busy);
-        focus.setDisable(pending!=null || waiting);
+        batch.run.setDisable(active || busy);
         progress.setText(status+(config==null?"":"   "+completed+" / "+limit()));
-        cards.values().forEach(l->l.state.setText(waiting?"计算中":playing?"同步运行":status));
+        for (var lane:cards.values()) {
+            String activity=lane.awaiting?"等待同步":lane.stage==null?"就绪":lane.stage.phase().label;
+            if (waiting && workers!=null) activity=workers.activity(lane.policy);
+            lane.state.setText(!active?status:playing?activity:"暂停 · "+activity);
+        }
     }
 
     private int limit() { return playback==null?config.input().size():playback.size()/config.policies().size(); }
 
     private void begin(Config c,List<Step> stored) {
+        if (inspector!=null) inspector.close();
         config=c;
         playback=stored;
         generation++;
@@ -197,10 +188,11 @@ public class HelloController {
         data.clear();
         completed=phase=0;
         active=true;
-        waiting=playing=false;
+        waiting=playing=single=false;
         pending=null;
         lanes.getChildren().clear();
         var chosen=focus.getValue();
+        cards.values().forEach(lane->lane.shown=null);
         focus.getItems().setAll(c.policies());
         focus.setValue(c.policies().contains(chosen)?chosen:c.policies().getFirst());
         for (var p:c.policies()) {
@@ -208,7 +200,10 @@ public class HelloController {
             lane.reset(c.frames(),c.tlb());
             lanes.getChildren().add(lane.box);
         }
+        address.setText("—");
+        pageInfo.setText("");
         if (limit()>500) fast.setSelected(true);
+        explain.setText("从空内存开始，等待地址拆分。");
         status="已暂停";
         highlight(null);
         paginate(0);
@@ -228,6 +223,7 @@ public class HelloController {
             status="已暂停";
             controls();
         } else if (ready()) {
+            single=false;
             playing=true;
             status=playback==null?"运行中":"回放中";
             controls();
@@ -238,14 +234,20 @@ public class HelloController {
 
     private void manual(boolean onePhase) {
         if (!ready() || waiting) return;
-        boundary=!onePhase;
-        if (pending==null) request(1,true);
+        single=!onePhase;
+        boundary=false;
+        if (single) {
+            playing=true;
+            status="地址单步";
+            timeline.playFromStart();
+        }
+        if (pending==null) request(1,onePhase);
         else consume();
     }
 
     private void tick() {
         if (!playing || waiting) return;
-        boundary=fast.isSelected();
+        boundary=!single && fast.isSelected();
         if (pending==null) request(boundary?Math.min(512,limit()-completed):1,false);
         else consume();
     }
@@ -253,32 +255,28 @@ public class HelloController {
     private void request(int size,boolean manual) {
         int token=generation;
         waiting=true;
-        controls();
         int width=config.policies().size();
         var future=playback==null ? workers.request(size) :
                 CompletableFuture.completedFuture(playback.subList(completed*width,(completed+size)*width));
+        controls();
         future.whenComplete((result,err)->Platform.runLater(()->{
             if (token!=generation) return;
             waiting=false;
             if (err!=null) { finish("已中断"); error(err); return; }
             pending=result;
-            if (playing || manual) consume();
+            if (playing || manual || size>1) consume();
             else controls();
         }));
     }
 
     private void consume() {
         int width=config.policies().size();
-        var current=pending.get(pending.size()-width+config.policies().indexOf(focus.getValue()));
-        var path=current.phases(config.tlb());
-        if (boundary || pending.size()>width) phase=path.size()-1;
-        var stage=path.get(phase++);
-        highlight(stage);
-        address.setText(hex(current.address()));
-        pageInfo.setText("P"+current.page()+"   +   "+current.offset());
-        explain.setText(current.policy()+"    "+stage.label+"    "+current.explain(stage,config));
-        if (stage==Phase.UPDATE) cards.get(current.policy()).update(current,config.tlb());
-        if (stage==Phase.ACCESS) {
+        var round=pending.subList(pending.size()-width,pending.size());
+        var paths=round.stream().map(s->s.stages(config)).toList();
+        int end=paths.stream().mapToInt(List::size).max().orElseThrow()-1;
+        if (boundary || pending.size()>width) phase=end;
+        boolean done=phase==end;
+        if (done) {
             for (var s:pending) {
                 var lane=cards.get(s.policy());
                 lane.stats.add(s);
@@ -286,19 +284,51 @@ public class HelloController {
             }
             data.addAll(pending);
             completed+=pending.size()/width;
+        }
+        for (int i=0;i<width;i++) {
+            var s=round.get(i);
+            var path=paths.get(i);
+            int at=Math.min(phase,path.size()-1);
+            cards.get(s.policy()).display(s,path.get(at),config.tlb(),done,!done && at==path.size()-1);
+        }
+        trace.getSelectionModel().clearSelection();
+        showFocus();
+        phase++;
+        if (done) {
             pending=null;
             phase=0;
-            for (var p:config.policies()) {
-                var l=cards.get(p);
-                l.update(l.previous,config.tlb());
-            }
             paginate((data.size()-1)/PAGE_SIZE);
             trace.scrollTo(trace.getItems().size()-1);
             if (selected==1 && (!fast.isSelected() || completed==limit())) refreshAnalysis();
             if (completed==limit()) { finish(playback==null?"已完成":"回放结束"); return; }
-            if (playing && fast.isSelected()) Platform.runLater(this::tick);
+            if (single && playing) toggle();
+            else if (playing && fast.isSelected()) Platform.runLater(this::tick);
         }
         controls();
+    }
+
+    private void showFocus() {
+        var lane=cards.get(focus.getValue());
+        if (lane==null || lane.shown==null || config==null) return;
+        var current=lane.shown;
+        var at=lane.stage;
+        var stage=at.phase();
+        highlight(stage);
+        address.setText(hex(current.address()));
+        pageInfo.setText("P"+current.page()+"   +   "+current.offset()+
+                (stage==Phase.ACCESS?"   →   "+hex(current.physical()):""));
+        int page=current.page();
+        boolean changed=stage==Phase.UPDATE || stage==Phase.FILL;
+        cacheLabel.setText("TLB  "+(!config.tlb()?"关闭":mapping(at.before().tlbFrame(page),at.after().tlbFrame(page),changed)));
+        tableLabel.setText("页表  "+mapping(at.before().frame(page),at.after().frame(page),changed));
+        explain.setText(current.explain(stage,config)+(lane.awaiting?"   等待同步":""));
+        explain.setTooltip(new Tooltip(explain.getText()));
+        if (inspector!=null && inspector.visible()) inspector.show(config,current,stage);
+    }
+
+    private String mapping(int before,int after,boolean changed) {
+        String value=after<0?"无效":"F"+after;
+        return changed && before!=after ? (before<0?"无效":"F"+before)+" → "+value : value;
     }
 
     private void highlight(Phase value) {
@@ -307,7 +337,16 @@ public class HelloController {
             styles.remove("active");
             if (Phase.values()[i]==value) styles.add("active");
         }
-        address.setStyle(value==Phase.SPLIT || value==Phase.ACCESS?"-fx-text-fill:#265fe0; -fx-font-weight:bold;":"");
+        String activeStyle="-fx-background-color:#265fe0; -fx-text-fill:white; -fx-background-radius:4;";
+        boolean tlb=config!=null && config.tlb();
+        address.setStyle(value==Phase.SPLIT || value==Phase.ACCESS?activeStyle:"");
+        pageInfo.setStyle(address.getStyle());
+        cacheLabel.setStyle(tlb && (value==Phase.TLB || value==Phase.FILL || value==Phase.UPDATE || value==Phase.RETRY)?activeStyle:"");
+        tableLabel.setStyle(value==Phase.TABLE || value==Phase.FAULT || value==Phase.UPDATE || (value==Phase.RETRY && !tlb)?activeStyle:"");
+        if (value==null) {
+            cacheLabel.setText("TLB  —");
+            tableLabel.setText("页表  —");
+        }
     }
 
     private void finish(String state) {
@@ -322,9 +361,11 @@ public class HelloController {
         if (!state.equals("已完成") && !state.equals("回放结束")) {
             for (var p:config.policies()) {
                 Lane lane=cards.get(p);
-                if (lane.previous==null) lane.reset(config.frames(),config.tlb());
-                else lane.update(lane.previous,config.tlb());
+                lane.restore(config);
             }
+            if (inspector!=null) inspector.close();
+            address.setText("—");
+            pageInfo.setText("");
             highlight(null);
             explain.setText("已停止，仅保留完整访问的结果。");
         }
@@ -358,17 +399,18 @@ public class HelloController {
         date.setPrefWidth(152);
         col(records,"编号",55,History.Entry::id);
         col(records,"实验时间",180,History.Entry::time);
+        col(records,"批次",65,e->e.batchId()==0?"—":e.batchId());
         col(records,"来源",95,History.Entry::source);
         col(records,"页框",60,History.Entry::frames);
         col(records,"快表",65,r->r.tlb()?"开启":"关闭");
         col(records,"地址数",80,History.Entry::size);
         col(records,"状态",84,History.Entry::state);
-        col(records,"各算法缺页次数 / 访问次数",360,History.Entry::summary);
+        col(records,"所选算法缺页次数 / 访问次数",360,History.Entry::summary);
         return new VBox(14,card(row(title("实验历史"),gap(),date,alg,filter,mode,primary("查询",this::query),
                 button("清除筛选",()->{date.setValue(null); filter.clear(); alg.getSelectionModel().selectFirst();
                     mode.getSelectionModel().selectFirst(); query();}))),
-                grow(card(grow(records),row(button("载入参数",()->load(0)),primary("按原参数复跑",()->load(1)),
-                    button("回放记录",()->load(2)),button("查看结果",()->load(3)),gap(),muted("存储位置   "+history.file)))));
+                grow(card(muted("查询按算法筛选结果、复跑和回放。载入参数与查看整批始终比较全部算法。"),grow(records),row(button("载入参数",()->load(0)),primary("按原参数复跑",()->load(1)),
+                    button("回放记录",()->load(2)),button("查看结果",()->load(3)),button("查看整批",this::openBatch),gap(),muted("存储位置   "+history.file)))));
     }
 
     private void query() {
@@ -387,7 +429,7 @@ public class HelloController {
         if (entry==null) { message("请先选择一条历史记录"); return; }
         busy=true;
         controls();
-        async(()->history.load(entry.id()),run->{
+        async(()->history.load(entry.id(),entry.selectedPolicy()),run->{
             busy=false;
             reset();
             inputs.load(run.config());
@@ -401,6 +443,43 @@ public class HelloController {
                 select(1);
             } else toggle();
         });
+    }
+
+    private void runBatch() {
+        if (active || busy) return;
+        try {
+            var plan=batch.plan(inputs);
+            busy=true;
+            controls();
+            message("正在计算并保存 "+plan.seeds().size()+" 组实验…");
+            async(()->history.saveBatch(plan),this::displayBatch);
+        } catch (Exception e) { error(e); }
+    }
+
+    private void openBatch() {
+        if (busy || active) { message("请先结束当前实验"); return; }
+        var entry=records.getSelectionModel().getSelectedItem();
+        if (entry==null || entry.batchId()==0) { message("请选择带有批次编号的实验"); return; }
+        busy=true;
+        controls();
+        async(()->history.loadBatch(entry.batchId()),this::displayBatch);
+    }
+
+    private void displayBatch(Batch result) {
+        busy=false;
+        controls();
+        batch.show(result);
+        select(4);
+        message("批次 #"+result.id()+" 共 "+result.samples().size()+" 条算法结果，可在历史记录中回放单组。");
+    }
+
+    private void exportBatch() {
+        var result=batch.result;
+        var dialog=new FileChooser();
+        dialog.setInitialFileName("批量实验-"+result.id()+".csv");
+        dialog.getExtensionFilters().add(new FileChooser.ExtensionFilter("CSV","*.csv"));
+        var file=dialog.showSaveDialog(nav.getScene().getWindow());
+        if (file!=null) async(()->{ result.csv(file.toPath()); return file; },f->message("已导出至 "+f));
     }
 
     private void belady() {

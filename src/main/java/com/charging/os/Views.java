@@ -72,20 +72,26 @@ final class Views {
     static String percent(Stats s,int n) { return String.format(Locale.ROOT,"%.1f%%",s.rate(n)); }
     static String decimal(double d) { return String.format(Locale.ROOT,"%.1f",d); }
 
+    static String color(Policy policy) {
+        return switch (policy) { case FIFO -> "#285fd5"; case LRU -> "#07846f"; case OPT -> "#8350c9"; };
+    }
+
     static final class Lane {
         final Policy policy;
         final String accent;
         final VBox box;
-        final Label state=muted("等待启动"), faults=label("0","value"), hits=label("0","value"),
+        final Label current=label("—","mono"), state=muted("等待启动"), faults=label("0","value"), hits=label("0","value"),
                 time=label("0","value"), last=muted("暂无访问"), mapping=label("—","tag");
         final HBox slots=row();
         final ScrollPane scroll=new ScrollPane(slots);
         Stats stats = new Stats();
-        Step previous;
+        Step previous, shown;
+        Stage stage;
+        boolean awaiting;
 
         Lane(Policy p) {
             policy=p;
-            accent=switch (p) { case FIFO -> "#285fd5"; case LRU -> "#07846f"; case OPT -> "#8350c9"; };
+            accent=color(p);
             var name=title(p.name());
             name.setStyle("-fx-text-fill:"+accent);
             var metrics=row(new VBox(muted("缺页"),faults),gap(),new VBox(muted("TLB 命中"),hits),gap(),new VBox(muted("累计 ns"),time));
@@ -94,7 +100,7 @@ final class Views {
             scroll.setMinHeight(42);
             scroll.setPrefHeight(42);
             scroll.setMaxHeight(42);
-            box=card(row(name,muted(p.label),gap(),state),metrics,scroll,row(mapping,gap(),last));
+            box=card(row(name,muted(p.label),gap(),state),metrics,scroll,row(current,mapping,gap(),last));
             box.setSpacing(6);
             box.setPrefWidth(1);
             grow(box);
@@ -104,32 +110,55 @@ final class Views {
 
         void reset(int n,boolean tlb) {
             stats=new Stats();
-            previous=null;
+            previous=shown=null;
+            stage=null;
+            awaiting=false;
             slots.getChildren().clear();
             for (int i=0;i<n;i++) slots.getChildren().add(label("F"+i+"   –","frame"));
-            update(null,tlb);
+            current.setText("—");
+            mapping.setText("—");
+            last.setText("等待访问");
+            state.setText("就绪");
+            totals(tlb,0);
         }
 
-        void update(Step s,boolean tlb) {
+        private void totals(boolean tlb,long pendingTime) {
             faults.setText(""+stats.faults);
             hits.setText(tlb?""+stats.hits:"—");
-            time.setText(""+stats.total);
-            if (s==null) {
-                mapping.setText("—");
-                last.setText("等待访问");
-                state.setText("就绪");
-                return;
+            time.setText(""+(stats.total+pendingTime));
+        }
+
+        void display(Step s,Stage at,boolean tlb,boolean committed,boolean waiting) {
+            shown=s;
+            stage=at;
+            awaiting=waiting;
+            totals(tlb,committed?0:at.elapsed());
+            Phase phase=at.phase();
+            if (!committed) {
+                if (s.fault() && phase.ordinal()>=Phase.TABLE.ordinal()) faults.setText(""+(stats.faults+1));
+                if (s.hit() && phase!=Phase.SPLIT) hits.setText(""+(stats.hits+1));
             }
-            String[] pages=s.snapshot().split(" ");
+            String[] pages=at.after().frames().split(" ");
+            boolean active=phase==Phase.CHOOSE || phase==Phase.UPDATE || phase==Phase.ACCESS;
             for (int i=0;i<pages.length;i++) {
                 Label l=(Label)slots.getChildren().get(i);
                 l.setText("F"+i+"   "+(pages[i].equals("–")?"–":"P"+pages[i]));
-                l.setStyle(i==s.frame()?"-fx-background-color:"+accent+"; -fx-text-fill:white;":"");
+                l.setStyle(active && i==s.frame()?"-fx-background-color:"+accent+"; -fx-text-fill:white;":"");
             }
-            if (pages.length>3) scroll.setHvalue((double)s.frame()/(pages.length-1));
-            mapping.setText(s.mapping());
+            if (active && pages.length>3) scroll.setHvalue((double)s.frame()/(pages.length-1));
+            current.setText(hex(s.address()));
+            boolean known=active || phase==Phase.RETRY || phase==Phase.FILL ||
+                    (phase==Phase.TLB && s.hit()) || (phase==Phase.TABLE && !s.fault());
+            mapping.setText("P"+s.page()+" → "+(known?"F"+s.frame():"?"));
             mapping.setStyle("-fx-text-fill:"+accent+";");
-            last.setText((s.fault()?(s.victim()<0?"缺页装入":"换出 P"+s.victim()):tlb?"TLB "+s.status(true):"页表命中")+"   +"+s.elapsed()+" ns");
+            String detail=s.fault()?(s.victim()<0?"缺页装入":"换出 P"+s.victim()):tlb?"TLB 命中":"页表命中";
+            last.setText(phase==Phase.ACCESS?detail:phase.label);
+            last.setTooltip(new Tooltip("第 "+s.number()+" 次访问，已耗时 "+at.elapsed()+" ns"));
+        }
+
+        void restore(Config c) {
+            if (previous==null) reset(c.frames(),c.tlb());
+            else display(previous,previous.stages(c).getLast(),c.tlb(),true,false);
         }
     }
 }

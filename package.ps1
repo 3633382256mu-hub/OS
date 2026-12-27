@@ -1,27 +1,54 @@
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-if (-not $env:JAVA_HOME -or -not (Test-Path "$env:JAVA_HOME\bin\jpackage.exe") -or
-    -not (Select-String -Path "$env:JAVA_HOME\release" -Pattern '^JAVA_VERSION="21\.')) {
-    $jdk = Get-ChildItem "$env:USERPROFILE\.jdks" -Directory -Filter '*21*' | Select-Object -First 1
-    if ($jdk) { $env:JAVA_HOME = $jdk.FullName }
+$candidates = @($env:JAVA_HOME)
+$candidates += Get-Command jpackage.exe -All -ErrorAction SilentlyContinue | ForEach-Object {
+    Split-Path (Split-Path $_.Source)
 }
-$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+foreach ($root in "$env:USERPROFILE\.jdks","$env:ProgramFiles\Java","$env:ProgramFiles\Eclipse Adoptium") {
+    if (Test-Path -LiteralPath $root) {
+        $candidates += (Get-ChildItem -LiteralPath $root -Directory -Filter '*21*').FullName
+    }
+}
+$jdk = $candidates | Where-Object {
+    $_ -and (Test-Path -LiteralPath "$_\bin\jpackage.exe") -and
+        (Select-String -LiteralPath "$_\release" -Pattern '^JAVA_VERSION="21(\.|")')
+} | Select-Object -First 1
+if (-not $jdk) { throw 'Set JAVA_HOME to a JDK 21 installation including jpackage.' }
+$env:JAVA_HOME = $jdk
+$env:Path = "$jdk\bin;$env:Path"
 & .\mvnw.cmd -B package
 if ($LASTEXITCODE) { throw 'Build or tests failed' }
+
 $repo = Join-Path $env:USERPROFILE '.m2\repository'
-$lib = Join-Path $PSScriptRoot 'target\release-lib'
-[void][IO.Directory]::CreateDirectory($lib)
 [xml]$pom = Get-Content -Raw pom.xml
 $version = $pom.project.properties.'sqlite.version'
-Copy-Item "$repo\org\xerial\sqlite-jdbc\$version\sqlite-jdbc-$version.jar" $lib
+$fx = $pom.project.properties.'javafx.version'
+$modules = @("$jdk\jmods", "$PSScriptRoot\target\OS-1.0-SNAPSHOT.jar",
+    "$repo\org\xerial\sqlite-jdbc\$version\sqlite-jdbc-$version.jar")
 foreach ($module in 'base','graphics','controls','fxml') {
-    Copy-Item "$repo\org\openjfx\javafx-$module\21.0.6\javafx-$module-21.0.6-win.jar" $lib
+    $modules += "$repo\org\openjfx\javafx-$module\$fx\javafx-$module-$fx-win.jar"
 }
-Copy-Item 'target\OS-1.0-SNAPSHOT.jar' $lib
 $dest = Join-Path $PSScriptRoot 'target\release'
 if (Test-Path -LiteralPath "$dest\PageLab") {
     $dest = Join-Path $PSScriptRoot ('target\release-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 }
-& jpackage --type app-image --name PageLab --dest $dest --input $lib --main-jar OS-1.0-SNAPSHOT.jar --main-class com.charging.os.Launcher --add-modules java.sql.rowset,java.desktop,java.scripting,java.xml,java.management,java.naming,jdk.unsupported,jdk.charsets,jdk.crypto.ec --java-options "-Dfile.encoding=UTF-8"
+& "$jdk\bin\jpackage.exe" --type app-image --app-version 1.0.0 --name PageLab --dest $dest --module-path ($modules -join ';') --module com.charging.os/com.charging.os.Launcher --add-modules jdk.charsets,jdk.crypto.ec --java-options "-Dfile.encoding=UTF-8" --java-options '-Dorg.sqlite.lib.path=$APPDIR' --java-options '-Dorg.sqlite.tmpdir=$APPDIR'
 if ($LASTEXITCODE) { throw 'jpackage failed' }
+
+# The Maven graphics jar carries native DLLs as resources. A linked runtime loads them from bin.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$graphics = [IO.Compression.ZipFile]::OpenRead(($modules | Where-Object { $_ -like '*javafx-graphics-*-win.jar' }))
+try {
+    foreach ($entry in $graphics.Entries) {
+        if ($entry.Name -like '*.dll') {
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$dest\PageLab\runtime\bin\$($entry.Name)", $true)
+        }
+    }
+} finally { $graphics.Dispose() }
+# Avoid extracting SQLite into a potentially restricted temporary directory.
+$sqlite = [IO.Compression.ZipFile]::OpenRead(($modules | Where-Object { $_ -like '*sqlite-jdbc-*.jar' }))
+try {
+    $driver = $sqlite.GetEntry('org/sqlite/native/Windows/x86_64/sqlitejdbc.dll')
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($driver, "$dest\PageLab\app\sqlitejdbc.dll", $true)
+} finally { $sqlite.Dispose() }
 Write-Output "$dest\PageLab\PageLab.exe"

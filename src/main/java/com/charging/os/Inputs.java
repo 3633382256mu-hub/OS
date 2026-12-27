@@ -72,7 +72,10 @@ final class Inputs {
         catch (NumberFormatException e) { throw new IllegalArgumentException("种子须为 64 位整数"); }
     }
     Config read(boolean anomaly) {
-        return new Config(anomaly?BELADY:parse(text.getText()),anomaly?3:number(frames,"页框数",1,64),
+        return read(anomaly?BELADY:parse(text.getText()),anomaly);
+    }
+    Config read(List<Integer> addresses,boolean anomaly) {
+        return new Config(addresses,anomaly?3:number(frames,"页框数",1,64),
                 number(memory,"内存时间",1,999999999),number(lookup,"快表时间",0,999999999),
                 number(interrupt,"缺页时间",0,999999999),tlb.isSelected(),source.getText(),seedValue(),List.of(Policy.values()));
     }
