@@ -1,16 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
-
-<?import javafx.geometry.Insets?>
-<?import javafx.scene.control.Label?>
-<?import javafx.scene.layout.VBox?>
-
-<?import javafx.scene.control.Button?>
-<VBox alignment="CENTER" spacing="20.0" xmlns:fx="http://javafx.com/fxml"
-      fx:controller="com.charging.os.HelloController">
-    <padding>
-        <Insets bottom="20.0" left="20.0" right="20.0" top="20.0"/>
-    </padding>
-
-    <Label fx:id="welcomeText"/>
-    <Button text="Hello!" onAction="#onHelloButtonClick"/>
-</VBox>
+<?import javafx.scene.control.*?>
+<?import javafx.scene.layout.*?>
+<BorderPane xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.charging.os.HelloController">
+    <top>
+        <HBox alignment="CENTER_LEFT" spacing="12" styleClass="header">
+            <Label text="OS" styleClass="mark"/>
+            <Label text="分页管理实验室" styleClass="brand"/>
+            <Region prefWidth="18"/>
+            <HBox fx:id="nav" alignment="CENTER_LEFT" spacing="4"/>
+            <Region HBox.hgrow="ALWAYS"/>
+            <Label text="16 位地址   /   1 KB 每页" styleClass="subtle"/>
+        </HBox>
+    </top>
+    <center><StackPane fx:id="pages"/></center>
+    <bottom>
+        <HBox styleClass="footer" alignment="CENTER_LEFT" spacing="10">
+            <Label text="●" style="-fx-text-fill:#149777;"/>
+            <Label fx:id="notice" text="已载入指导书示例，点击开始或阶段微步查看地址变换" maxWidth="Infinity" HBox.hgrow="ALWAYS"/>
+            <Label text="积极向上学好OS    ·    2024 级软件工程 5 班" styleClass="muted"/>
+        </HBox>
+    </bottom>
+</BorderPane>
