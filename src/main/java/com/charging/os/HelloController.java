@@ -46,6 +46,7 @@ public class HelloController {
     private final History history=new History(Path.of(System.getProperty("pager.home",
             Path.of(System.getProperty("user.home"),".os-paging").toString()),"os-data.db"));
     private final ExecutorService io=Executors.newSingleThreadExecutor(Thread.ofPlatform().name("paging-storage").factory());
+    private final LabView lab=new LabView(history,io,this::message);
     private final Timeline timeline=new Timeline(new KeyFrame(Duration.millis(400),e->tick()));
     private final List<Step> data=new ArrayList<>();
     private final Button prev=button("上一页",()->paginate(this.page-1)), next=button("下一页",()->paginate(this.page+1));
@@ -77,8 +78,8 @@ public class HelloController {
         process.setSpacing(6);
         var detail=card(row(title("访问明细"),count,gap(),prev,next,export),grow(trace));
         var main=new HBox(14,inputs.panel,grow(new VBox(11,toolbar,lanes,process,grow(detail))));
-        var names=List.of("模拟器","性能分析","Belady 实验","历史记录","批量实验");
-        for (Node node:List.of(main,reports.view,reports.belady,historyPage(),batch.view)) {
+        var names=List.of("模拟器","性能分析","Belady 实验","历史记录","批量实验","多进程");
+        for (Node node:List.of(main,reports.view,reports.belady,historyPage(),batch.view,lab.view)) {
             int index=nav.getChildren().size();
             node.getStyleClass().add("page");
             pages.getChildren().add(node);
@@ -105,6 +106,8 @@ public class HelloController {
     }
 
     private void select(int index) {
+        if (lab.view.isVisible() && index!=5) lab.pause();
+        if (index==5 && playing) toggle();
         selected=index;
         for (int i=0;i<pages.getChildren().size();i++) {
             var n=pages.getChildren().get(i);
@@ -116,6 +119,7 @@ public class HelloController {
         }
         if (index==1) refreshAnalysis();
         if (index==3) query();
+        if (index==5) message("多进程独立实验。点击“一键演示”观察抖动与恢复，或添加进程后启动实验。");
     }
 
     private void refreshAnalysis() {
@@ -525,6 +529,7 @@ public class HelloController {
     }
 
     void close() {
+        lab.pause();
         if (active) finish("已停止");
         io.shutdown();
     }

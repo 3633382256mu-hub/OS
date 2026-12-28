@@ -49,8 +49,34 @@ final class History {
                 CREATE TABLE IF NOT EXISTS batch_member(
                 exp INTEGER PRIMARY KEY REFERENCES experiment(id),
                 batch INTEGER NOT NULL REFERENCES experiment(id))""");
+            s.execute("""
+                CREATE TABLE IF NOT EXISTS memory_lab(
+                id INTEGER PRIMARY KEY, created TEXT NOT NULL, ticks INTEGER NOT NULL,
+                commands TEXT NOT NULL, summary TEXT NOT NULL)""");
         } catch (Exception e) { db.close(); throw e; }
         return db;
+    }
+
+    record LabEntry(String time,LabSession.Recording recording,String summary) {
+        @Override public String toString() { return time+"    "+recording.ticks()+" 拍    "+summary; }
+    }
+
+    void saveLab(LabSession.Recording recording,String summary) throws Exception {
+        try (var db=open(); var p=db.prepareStatement("INSERT INTO memory_lab VALUES(NULL,?,?,?,?)")) {
+            bind(p,LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")),
+                    recording.ticks(),recording.commands(),summary);
+            p.executeUpdate();
+        }
+    }
+
+    List<LabEntry> labEntries() throws Exception {
+        var entries=new ArrayList<LabEntry>();
+        try (var db=open(); var s=db.createStatement();
+             var r=s.executeQuery("SELECT * FROM memory_lab ORDER BY id DESC")) {
+            while (r.next()) entries.add(new LabEntry(r.getString("created"),
+                    new LabSession.Recording(r.getLong("ticks"),r.getString("commands")),r.getString("summary")));
+        }
+        return entries;
     }
 
     private static void bind(PreparedStatement ps,Object... values) throws SQLException {

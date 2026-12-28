@@ -45,3 +45,27 @@
 .progress-bar>.track { -fx-background-color:#e8eff8; -fx-background-radius:4; }
 .check-box:selected .box { -fx-background-color:#265fe0; }
 .check-box:selected .mark { -fx-background-color:white; }
+
+
+.lab .card { -fx-padding:10 13; -fx-spacing:7; }
+.lab .button { -fx-padding:6 9; }
+.lab .lab-top { -fx-padding:10 16; -fx-spacing:9; }
+.lab .lab-frame { -fx-padding:6 1; -fx-border-width:1; -fx-border-color:transparent; -fx-border-radius:5; -fx-background-radius:5; -fx-font-weight:bold; -fx-font-size:12; }
+.lab .table-cell { -fx-font-size:12; -fx-padding:0 1; }
+.lab .list-view { -fx-background-color:transparent; -fx-padding:0; }
+.lab .list-cell { -fx-background-color:transparent; -fx-text-fill:#334966; -fx-font-size:12; }
+.lab .list-cell:filled:odd { -fx-background-color:#f5f8fc; }
+.lab .load-chart { -fx-padding:0; -fx-font-size:11; }
+.lab .load-chart .chart-content { -fx-padding:4 4 0 0; }
+.lab .load-chart .chart-series-line { -fx-stroke-width:2.5px; }
+.lab .load-chart .default-color0.chart-series-line { -fx-stroke:#285fd5; -fx-stroke-width:4px; }
+.lab .load-chart .default-color1.chart-series-line { -fx-stroke:#ce4444; -fx-stroke-width:4px; }
+.lab .load-chart .default-color2.chart-series-line { -fx-stroke:#8450cb; -fx-stroke-dash-array:6 5; }
+.lab .load-chart .default-color3.chart-series-line { -fx-stroke:#008678; -fx-stroke-dash-array:6 5; }
+
+
+.lab .combo-box:disabled, .lab .combo-box:disabled .list-cell, .lab .check-box:disabled { -fx-opacity:0.86; }
+.lab .combo-box:disabled, .lab .button:disabled { -fx-background-color:#f0f4fa; }
+.lab .button.primary:disabled { -fx-background-color:#386ada; }
+.lab .combo-box:disabled .arrow { -fx-opacity:0.35; }
+.lab .chart-legend { -fx-font-size:12; }

@@ -56,14 +56,16 @@ class GuiSmokeIT {
     }
 
     private void capture(String file) throws Exception {
-        fx(()->{
-            var image=root.snapshot(null,null);
-            var buffer=new BufferedImage((int)image.getWidth(),(int)image.getHeight(),BufferedImage.TYPE_INT_ARGB);
-            for(int y=0;y<buffer.getHeight();y++) for(int x=0;x<buffer.getWidth();x++)
-                buffer.setRGB(x,y,image.getPixelReader().getArgb(x,y));
-            try { ImageIO.write(buffer,"png",Path.of("target",file+".png").toFile()); }
-            catch (Exception e) { throw new RuntimeException(e); }
-        });
+        fx(()->capture(root,file));
+    }
+
+    private void capture(Parent surface,String file) {
+        var image=surface.snapshot(null,null);
+        var buffer=new BufferedImage((int)image.getWidth(),(int)image.getHeight(),BufferedImage.TYPE_INT_ARGB);
+        for(int y=0;y<buffer.getHeight();y++) for(int x=0;x<buffer.getWidth();x++)
+            buffer.setRGB(x,y,image.getPixelReader().getArgb(x,y));
+        try { ImageIO.write(buffer,"png",Path.of("target",file+".png").toFile()); }
+        catch (Exception e) { throw new RuntimeException(e); }
     }
 
     @Test @Timeout(90) void playbackAndBatch(@TempDir Path dir) throws Exception {
@@ -82,6 +84,56 @@ class GuiSmokeIT {
                 window.setX(-10000);
                 window.show();
             });
+            click("多进程");
+            click("单拍");
+            await(()->label("P1 · 页 0 缺页"));
+            click("添加进程");
+            click("挂起所选");
+            click("恢复所选");
+            fx(()->((ComboBox<?>)root.lookup("#labSpeed")).getSelectionModel().selectLast());
+            click("一键演示");
+            await(()->label("检测到抖动    4 / 4") && !label("未检测到抖动    4 / 4"));
+            click("暂停实验");
+            capture("lab-pressure");
+            click("继续实验");
+            await(()->label("控制前后每 100 拍平均完成"));
+            capture("lab-recovered");
+            click("保存实验");
+            await(()->label("已保存 4500 拍"));
+            click("手动接管");
+            click("恢复所选");
+            click("实验记录");
+            await(()->Window.getWindows().size()==2);
+            fx(()->{
+                var dialog=Window.getWindows().stream().filter(w->w!=window).findFirst().orElseThrow();
+                var pane=(DialogPane)dialog.getScene().getRoot();
+                ((Button)pane.lookupButton(ButtonType.OK)).fire();
+            });
+            await(()->label("正在按原时钟回放"));
+            click("暂停实验");
+            fx(()->Platform.runLater(()->button("对照实验").fire()));
+            await(()->Window.getWindows().size()==2);
+            fx(()->{
+                var dialog=Window.getWindows().stream().filter(w->w!=window).findFirst().orElseThrow();
+                var content=dialog.getScene().getRoot();
+                var comparisons=(TableView<?>)content.lookup(".table-view");
+                assertEquals(12,comparisons.getItems().size());
+                comparisons.getSelectionModel().select(4);
+                capture(content,"lab-compare");
+                content.lookupAll(".button").stream().filter(n->n instanceof Button b && "回放所选".equals(b.getText()))
+                        .map(Button.class::cast).findFirst().orElseThrow().fire();
+            });
+            await(()->label("正在按原时钟回放"));
+            click("重置实验");
+            fx(()->{ window.setWidth(1050); window.setHeight(655); });
+            await(()->root.getLayoutBounds().getWidth()<1100);
+            capture("lab-small");
+            fx(()->assertTrue(root.lookupAll(".load-chart .chart-series-line").stream()
+                    .filter(javafx.scene.shape.Path.class::isInstance).map(javafx.scene.shape.Path.class::cast)
+                    .allMatch(line->line.getElements().isEmpty())));
+            fx(()->{ window.setWidth(1280); window.setHeight(760); });
+            await(()->root.getLayoutBounds().getWidth()>1200);
+            click("模拟器");
             click("阶段微步");
             await(()->label("偏移 650"));
             click("页表与 TLB");
