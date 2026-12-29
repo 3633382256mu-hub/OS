@@ -9,11 +9,12 @@ import static com.charging.os.Simulation.Policy;
 /** 记录用户操作及发生时刻，固定种子和时钟让回放不依赖界面刷新速度。 */
 final class LabSession {
     static final int MAX_TICKS=1_000_000;
-    enum Action { ADD, SUSPEND, RESUME, FRAMES, SCOPE, POLICY, CONTROL }
+    enum Action { ADD, ADDRESSES, SUSPEND, RESUME, FRAMES, SCOPE, POLICY, CONTROL }
     record Command(long tick,Action action,String arg,int value) {
         void apply(MemoryLab lab) {
             switch (action) {
                 case ADD -> lab.add(Pattern.valueOf(arg),value);
+                case ADDRESSES -> lab.manual(value,Sequences.parse(arg));
                 case SUSPEND -> lab.suspend(lab.jobs.get(value-1),false);
                 case RESUME -> lab.resume(lab.jobs.get(value-1));
                 case FRAMES -> lab.resize(value);

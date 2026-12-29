@@ -29,6 +29,7 @@ final class LabView {
     private final Button play=primary("启动实验",this::toggle),step=button("单拍",()->advance(1)),
             take=button("手动接管",this::takeOver),save=button("保存实验",this::save),
             export=button("导出曲线",this::export),add=button("添加进程",this::addJob),
+            manual=button("手工地址",this::manualJob),
             suspend=button("挂起所选",()->switchJob(false)),resume=button("恢复所选",()->switchJob(true));
     private final ComboBox<String> speed=combo(List.of("1×","2×","4×","8×"));
     private final ComboBox<Integer> frames=combo(IntStream.rangeClosed(2,MAX_FRAMES).boxed().toList()),
@@ -70,7 +71,9 @@ final class LabView {
         var top=card(setup,metrics);
         top.getStyleClass().add("lab-top");
         configureTable();
-        var jobTools=row(title("进程"),muted("访问模式"),pattern,muted("页数"),pages,add,gap(),suspend,resume);
+        manual.setTooltip(new Tooltip("输入逻辑地址来新建进程，启动前也可替换所选进程的访问序列。"));
+        var jobTools=row(title("进程"),pattern,muted("页数"),pages,add,manual,gap(),suspend,resume);
+        jobTools.setSpacing(5);
         var process=card(jobTools,grow(jobs),row(activity,gap(),transfer));
         grid.setHgap(5);
         grid.setVgap(5);
@@ -114,7 +117,7 @@ final class LabView {
 
     private void configureTable() {
         col(jobs,"进程",54,Job::name);
-        col(jobs,"模式 / 页",90,j->j.pattern+" / "+j.pages);
+        col(jobs,"模式 / 页",90,j->j.mode()+" / "+j.pages);
         col(jobs,"状态",90,j->session.lab.status(j));
         col(jobs,"待访页",60,j->j.suspended?"—":j.page);
         col(jobs,"驻留 / 配额",90,j->j.resident+" / "+(session.lab.scope==Scope.LOCAL?j.quota:"共享"));
@@ -127,7 +130,8 @@ final class LabView {
             @Override protected void updateItem(Job j,boolean empty) {
                 super.updateItem(j,empty);
                 setStyle(empty || j==null?"":"-fx-border-color:transparent transparent transparent "+COLORS[j.id-1]+"; -fx-border-width:0 0 0 4;");
-                setTooltip(empty || j==null?null:new Tooltip(j.name()+"   缺页 "+j.faults+" / "+j.attempts+"   累计阻塞 "+j.blockedTicks+" 拍"));
+                setTooltip(empty || j==null?null:new Tooltip(j.name()+"   缺页 "+j.faults+" / "+j.attempts+"   累计阻塞 "+j.blockedTicks+" 拍"
+                        +(j.addresses.isEmpty()?"":"\n待访地址 "+Sequences.hex(j.address())+"，序列共 "+j.addresses.size()+" 条")));
             }
         });
         jobs.getSelectionModel().selectedItemProperty().addListener((o,a,b)->buttons());
@@ -219,6 +223,22 @@ final class LabView {
         message.accept("已接管，后续演示操作已取消。可更改策略或调整页框。");
     }
     private void addJob() { change(ADD,pattern.getValue().name(),pages.getValue()); }
+    private void manualJob() {
+        pause();
+        var selected=jobs.getSelectionModel().getSelectedItem();
+        var editor=new AddressEditor(view.getScene().getWindow(),"按输入顺序循环访问。启动前可替换所选进程的序列，启动后只能新建进程。");
+        if (selected!=null && session.lab.tick==0)
+            editor.action("应用到 "+selected.name(),data->setAddresses(selected.id,data));
+        if (!add.isDisabled()) editor.action("新建进程",data->setAddresses(0,data));
+        editor.show();
+    }
+    private void setAddresses(int id,List<Integer> data) {
+        session.change(ADDRESSES,Sequences.format(data),id);
+        int target=id==0?session.lab.jobs.size():id;
+        render();
+        jobs.getSelectionModel().select(target-1);
+        message.accept("P"+target+" 将循环访问 "+data.size()+" 条手工输入的逻辑地址。");
+    }
     private void switchJob(boolean wake) {
         Job job=jobs.getSelectionModel().getSelectedItem();
         if (job!=null) change(wake?RESUME:SUSPEND,"",job.id);
@@ -241,6 +261,7 @@ final class LabView {
         for (Control c:List.of(frames,scope,policy,auto,pattern,pages)) c.setDisable(locked);
         add.setDisable(locked || m.jobs.size()>=MAX_JOBS || m.active()>=m.frames.length);
         Job j=jobs.getSelectionModel().getSelectedItem();
+        manual.setDisable(locked || (add.isDisabled() && (m.tick!=0 || j==null)));
         suspend.setDisable(locked || j==null || j.suspended || m.active()==1);
         resume.setDisable(locked || j==null || !j.suspended || m.active()>=m.frames.length);
         save.setDisable(m.tick==0);
@@ -269,7 +290,7 @@ final class LabView {
                 +"    "+m.active()+" / "+m.jobs.size()+" 个进程活动");
         status.setStyle(m.stressed?"-fx-background-color:#ffe4e0;-fx-text-fill:#b82e20;":
                 over?"-fx-background-color:#fff0d5;-fx-text-fill:#995000;":"-fx-background-color:#e1f5ef;-fx-text-fill:#087451;");
-        if (jobs.getItems().size()!=m.jobs.size()) {
+        if (!jobs.getItems().equals(m.jobs)) {
             jobs.getItems().setAll(m.jobs);
             jobs.getSelectionModel().selectLast();
         }

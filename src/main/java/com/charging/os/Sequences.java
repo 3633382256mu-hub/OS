@@ -22,16 +22,38 @@ final class Sequences {
         return Integer.parseInt(s,16);
     }
 
+    enum Radix {
+        HEX("十六进制"), DECIMAL("十进制");
+        final String label;
+        Radix(String label) { this.label=label; }
+        @Override public String toString() { return label; }
+
+        int parseAddress(String token) {
+            if (this==HEX) return address(token);
+            if (!token.matches("[0-9]{1,5}") || Integer.parseInt(token)>65535)
+                throw new IllegalArgumentException("地址「"+token.substring(0,Math.min(20,token.length()))+"」无效，须为 0 至 65535 的十进制整数");
+            return Integer.parseInt(token);
+        }
+    }
+
     static List<Integer> parse(String text) {
+        return parse(text,Radix.HEX);
+    }
+
+    static List<Integer> parse(String text,Radix radix) {
         List<Integer> out = new ArrayList<>();
         int line = 0;
         for (String row : text.replace("\uFEFF","").split("\\R")) {
             line++;
+            int column=0;
             for (String s : row.split("[\\s,;，；、　]+")) {
                 if (s.isBlank()) continue;
+                column++;
                 if (out.size() >= LIMIT) throw new IllegalArgumentException("最多输入 " + LIMIT + " 条地址");
-                try { out.add(address(s)); }
-                catch (IllegalArgumentException e) { throw new IllegalArgumentException("第 " + line + " 行，" + e.getMessage()); }
+                try { out.add(radix.parseAddress(s)); }
+                catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("第 "+line+" 行第 "+column+" 项，"+e.getMessage());
+                }
             }
         }
         if (out.isEmpty()) throw new IllegalArgumentException("请先输入逻辑地址");

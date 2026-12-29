@@ -59,6 +59,32 @@ class GuiSmokeIT {
         fx(()->capture(root,file));
     }
 
+    private void enterAddresses(String entry,String submit,String text,boolean decimal) throws Exception {
+        fx(()->Platform.runLater(()->button(entry).fire()));
+        await(()->Window.getWindows().stream().anyMatch(w->w.getScene().lookup("#addressDraft")!=null));
+        fx(()->{
+            var dialog=Window.getWindows().stream().filter(w->w.getScene().lookup("#addressDraft")!=null)
+                    .findFirst().orElseThrow();
+            var pane=(DialogPane)dialog.getScene().getRoot();
+            var draft=(TextArea)pane.lookup("#addressDraft");
+            var apply=(Button)pane.lookupButton(pane.getButtonTypes().stream()
+                    .filter(type->submit.equals(type.getText())).findFirst().orElseThrow());
+            if (!submit.equals("取消")) {
+                assertTrue(apply.isDisabled());
+                draft.setText("0000H\n1 GG");
+                assertTrue(apply.isDisabled());
+                assertTrue(((Label)pane.lookup("#addressStatus")).getText().contains("第 2 行第 2 项"));
+            }
+            if (decimal) ((ComboBox<?>)pane.lookup("#addressRadix")).getSelectionModel().selectLast();
+            draft.setText(text);
+            assertFalse(apply.isDisabled());
+            assertFalse(((TableView<?>)pane.lookup(".table-view")).getItems().isEmpty());
+            if (decimal) capture(pane,"manual-addresses");
+            apply.fire();
+        });
+        await(()->Window.getWindows().size()==1);
+    }
+
     private void capture(Parent surface,String file) {
         var image=surface.snapshot(null,null);
         var buffer=new BufferedImage((int)image.getWidth(),(int)image.getHeight(),BufferedImage.TYPE_INT_ARGB);
@@ -84,7 +110,25 @@ class GuiSmokeIT {
                 window.setX(-10000);
                 window.show();
             });
+            enterAddresses("手工输入","替换序列","1023，1024\n65535",true);
+            fx(()->assertEquals("03FFH 0400H FFFFH",((TextArea)root.lookup(".text-area")).getText()));
+            enterAddresses("手工输入","追加到末尾","0x400",false);
+            enterAddresses("手工输入","取消","0000",false);
+            fx(()->assertEquals("03FFH 0400H FFFFH 0400H",((TextArea)root.lookup(".text-area")).getText()));
+            click("阶段微步");
+            await(()->label("偏移 1023"));
+            fx(()->assertTrue(button("手工输入").isDisabled()));
+            click("重置");
+            click("示例");
             click("多进程");
+            enterAddresses("手工地址","应用到 P2","0xFFFF 0000",false);
+            click("单拍");
+            click("单拍");
+            await(()->label("P2 · FFFFH · 页 63 缺页"));
+            enterAddresses("手工地址","新建进程","0400H",false);
+            click("单拍");
+            await(()->label("P3 · 0400H · 页 1 缺页"));
+            click("重置实验");
             click("单拍");
             await(()->label("P1 · 页 0 缺页"));
             click("添加进程");

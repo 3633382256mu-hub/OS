@@ -30,10 +30,12 @@ final class Inputs {
         tlb.setSelected(true);
         lookup.disableProperty().bind(tlb.selectedProperty().not());
         text.setWrapText(true);
+        text.setPromptText("直接输入十六进制地址，或点击手工输入");
         text.setPrefHeight(133);
         text.setMinHeight(87);
         text.textProperty().addListener((obs,old,value)->source.setText("手动输入"));
-        var input=card(row(title("逻辑地址"),gap(),source),muted("十六进制，空格、逗号或换行分隔"),grow(text),
+        var input=card(row(title("逻辑地址"),gap(),primary("手工输入",this::manualDialog)),
+                row(source,gap(),muted("十六进制 · 可编辑")),grow(text),
                 row(button("示例",()->set(SAMPLE,"指导书示例")),button("导入",this::importFile),primary("生成序列",this::generateDialog)));
         var grid=new GridPane();
         grid.setHgap(10);
@@ -59,6 +61,29 @@ final class Inputs {
         if (value instanceof TextField f) f.setPrefColumnCount(8);
     }
     void set(String value,String name) { text.setText(value); source.setText(name); }
+
+    private void manualDialog() {
+        var editor=new AddressEditor(panel.getScene().getWindow(),"应用后按四位十六进制显示，保留原顺序和重复地址。")
+                .action("替换序列",this::applyManual);
+        if (!text.getText().isBlank()) editor.action("追加到末尾",extra->{
+            List<Integer> current;
+            try { current=parse(text.getText()); }
+            catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("原序列有误，"+e.getMessage());
+            }
+            if (current.size()+extra.size()>LIMIT)
+                throw new IllegalArgumentException("追加后超过 "+LIMIT+" 条，请减少输入或替换序列。");
+            var combined=new ArrayList<>(current);
+            combined.addAll(extra);
+            applyManual(combined);
+        });
+        editor.show();
+    }
+
+    private void applyManual(List<Integer> data) {
+        set(format(data),"手动输入");
+        message.accept("已应用 "+data.size()+" 条逻辑地址，可点击“开始”或“地址单步”。");
+    }
 
     static int number(TextField field,String name,int min,int max) {
         try {

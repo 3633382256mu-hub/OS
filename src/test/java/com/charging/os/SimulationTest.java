@@ -13,6 +13,17 @@ class SimulationTest {
         return new Config(input,frames,100,10,2000,tlb,"测试",42,List.of(Policy.values()));
     }
 
+    @Test void manualAddresses() {
+        var data=parse("0，1023; 1024\n65535、1024",Radix.DECIMAL);
+        assertEquals(List.of(0,1023,1024,65535,1024),data);
+        assertEquals(data,parse(format(data)));
+        assertEquals(0x1024,parse("1024").getFirst());
+        for (String bad:List.of("",", ;","0x10","123H","65536","-1","3.5","99999999999"))
+            assertThrows(IllegalArgumentException.class,()->parse(bad,Radix.DECIMAL));
+        assertTrue(assertThrows(IllegalArgumentException.class,()->parse("1\n2，3；ZZ")).getMessage().contains("第 2 行第 3 项"));
+        assertThrows(IllegalArgumentException.class,()->parse("0 ".repeat(LIMIT+1),Radix.DECIMAL));
+    }
+
     @Test void bounds() {
         assertEquals(List.of(0,1023,1024,65535),parse("0x0,03ffH、0400\nffffh"));
         for (var bad:List.of("","0x","12345H","-1","GG","0000\n53245H"))

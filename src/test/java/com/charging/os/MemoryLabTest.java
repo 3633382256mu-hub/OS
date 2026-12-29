@@ -10,6 +10,35 @@ import static com.charging.os.LabSession.Action.*;
 import static com.charging.os.Simulation.Policy;
 
 class MemoryLabTest {
+    @Test void manualSequenceFollowsCompletedRequestsAndReplays(@TempDir Path path) throws Exception {
+        var s=new LabSession();
+        s.change(ADDRESSES,"FFFFH FC00H 0000H",1);
+        var job=s.lab.jobs.getFirst();
+        assertEquals(2,job.pages);
+        s.advance(21);
+        assertTrue(job.retry);
+        assertEquals(65535,job.address());
+        assertEquals(63,job.page);
+        s.advance(1);
+        assertEquals(0xFC00,job.address());
+        s.advance(1);
+        assertEquals(0,job.address());
+        assertEquals(1,job.faults);
+        assertThrows(IllegalArgumentException.class,()->s.change(ADDRESSES,"0000H",1));
+        s.change(ADDRESSES,"0401H",0);
+        s.advance(777);
+        assertTrue(job.completed>3);
+        assertEquals(job.addresses.get((int)(job.completed%3)),job.address());
+        assertEquals(1,s.lab.jobs.getLast().pages);
+        var db=new History(path.resolve("manual.db"));
+        db.saveLab(s.recording(),"手工地址");
+        var replay=LabSession.replay(db.labEntries().getFirst().recording());
+        replay.advance(800);
+        assertEquals(s.lab.samples,replay.lab.samples);
+        assertEquals(s.recording(),replay.recording());
+        assertEquals(job.address(),replay.lab.jobs.getFirst().address());
+    }
+
     @Test void diskIsSerialAndRetryIsNotAnotherReference() {
         var m=new MemoryLab();
         var a=m.jobs.getFirst();

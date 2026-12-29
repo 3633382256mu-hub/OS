@@ -22,6 +22,7 @@ final class MemoryLab {
     static final class Job {
         final int id, pages;
         final Pattern pattern;
+        final List<Integer> addresses;
         final Random random;
         private final int[] recent=new int[16];
         private final int[] frequencies=new int[64];
@@ -29,14 +30,19 @@ final class MemoryLab {
         long attempts, completed, faults, blockedTicks, visited;
         boolean suspended, blocked, retry;
 
-        Job(int id,Pattern pattern,int pages) {
+        Job(int id,Pattern pattern,int pages,List<Integer> addresses) {
             this.id=id;
             this.pattern=pattern;
             this.pages=pages;
+            this.addresses=List.copyOf(addresses);
             random=new Random(42L+id);
             page=nextPage();
         }
+        // 缺页阻塞和重试期间 completed 不变，序列只在访问成功后推进。
+        int address() { return addresses.get((int)(completed%addresses.size())); }
+        String mode() { return addresses.isEmpty()?pattern.toString():"手工"; }
         private int nextPage() {
+            if (!addresses.isEmpty()) return address()>>10;
             return switch (pattern) {
                 case LOOP -> (int)(completed%pages);
                 case SCAN -> (int)((completed/4)%pages);
@@ -111,13 +117,31 @@ final class MemoryLab {
         events.addFirst(tick+" 拍   "+text);
     }
     void add(Pattern pattern,int pages) {
+        if (pages<2 || pages>64) throw new IllegalArgumentException("页面数应为 2–64");
+        add(new Job(jobs.size()+1,pattern,pages,List.of()));
+    }
+    // id 为 0 表示添加进程。已有进程仅可在首次调度前更改序列。
+    void manual(int id,List<Integer> addresses) {
+        if (addresses.isEmpty() || addresses.size()>Sequences.LIMIT || addresses.stream().anyMatch(a->a<0 || a>65535))
+            throw new IllegalArgumentException("逻辑地址序列超出范围");
+        int pages=(int)addresses.stream().map(a->a>>10).distinct().count();
+        if (id==0) {
+            add(new Job(jobs.size()+1,Pattern.LOOP,pages,addresses));
+            return;
+        }
+        if (tick!=0 || id<1 || id>jobs.size()) throw new IllegalArgumentException("仅可在启动前修改已有进程的地址");
+        var job=new Job(id,Pattern.LOOP,pages,addresses);
+        job.suspended=jobs.get(id-1).suspended;
+        jobs.set(id-1,job);
+        rebalance();
+        log(job.name()+" 改用手工序列，循环访问 "+addresses.size()+" 条地址");
+    }
+    private void add(Job job) {
         if (jobs.size()>=MAX_JOBS || active()>=frames.length)
             throw new IllegalArgumentException("最多 8 个进程，每个活动进程至少需要 1 个页框");
-        if (pages<2 || pages>64) throw new IllegalArgumentException("页面数应为 2–64");
-        var job=new Job(jobs.size()+1,pattern,pages);
         jobs.add(job);
         rebalance();
-        log("加入 "+job.name()+"，"+pattern+"访问 "+pages+" 页");
+        log("加入 "+job.name()+"，"+job.mode()+"访问 "+job.pages+" 页");
     }
     void setPolicy(Policy value) {
         if (value!=Policy.FIFO && value!=Policy.LRU) throw new IllegalArgumentException("仅支持 FIFO 和 LRU");
@@ -239,7 +263,7 @@ final class MemoryLab {
             job.reference();
             job.visited|=bit;
         }
-        lastAccess=job.name()+" · 页 "+job.page;
+        lastAccess=job.name()+" · "+(job.addresses.isEmpty()?"":Sequences.hex(job.address())+" · ")+"页 "+job.page;
         for (int i=0;i<frames.length;i++) {
             var frame=frames[i];
             if (frame==null || frame.owner!=job || frame.page!=job.page) continue;
